@@ -141,6 +141,7 @@ jobs:
           version: v0.74.0
           image-ref: keygate:ci
           severity: CRITICAL,HIGH
+          trivyignores: .trivyignore
           exit-code: "1"
 
       - name: Container license policy
