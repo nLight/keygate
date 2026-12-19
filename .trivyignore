@@ -1,0 +1,7 @@
+# CVE-2026-124747 (busybox): heap overflow in wget when it resumes an FTP
+# download (-c). Fixed in 1.38.0-r12, which Alpine 3.25 has not published yet
+# (latest is r9); the Dockerfile's `apk upgrade` picks r12 up once it lands.
+# Not reachable here: the only wget call is the compose healthcheck, a plain
+# HTTP --spider request to localhost:9000, never FTP and never a resume.
+# The entry expires, so the scan fails again if Alpine still has no fix by then.
+CVE-2026-124747 exp:2027-02-19

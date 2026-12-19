@@ -20,6 +20,7 @@ const (
 
 var stripeWebhookEvents = []*string{
 	stripe.String("checkout.session.completed"),
+	stripe.String("checkout.session.async_payment_succeeded"),
 	stripe.String("invoice.paid"),
 	stripe.String("invoice.payment_failed"),
 	stripe.String("customer.subscription.deleted"),
@@ -89,6 +90,18 @@ func (h *StripeHandler) ensureWebhookEndpoint(ctx context.Context) error {
 			staleEndpointID = endpointID
 		case ep.URL == webhookURL:
 			h.SetWebhookSecret(secret)
+			if missing := missingWebhookEvents(ep.EnabledEvents); len(missing) > 0 {
+				// An endpoint created by an older release lacks events
+				// added since; without them those changes never arrive.
+				if _, err := webhookendpoint.Update(endpointID, &stripe.WebhookEndpointParams{
+					EnabledEvents: stripeWebhookEvents,
+				}); err != nil {
+					slog.Warn("stripe webhook endpoint events update failed",
+						"endpoint_id", endpointID, "missing", missing, "error", err)
+				} else {
+					slog.Info("stripe webhook endpoint events updated", "endpoint_id", endpointID, "added", missing)
+				}
+			}
 			slog.Info("stripe webhook endpoint verified", "endpoint_id", endpointID)
 			return nil
 		default:
@@ -142,6 +155,25 @@ func (h *StripeHandler) ensureWebhookEndpoint(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// missingWebhookEvents lists the events Keygate handles that an endpoint
+// subscribed to enabled does not deliver.
+func missingWebhookEvents(enabled []string) []string {
+	have := make(map[string]bool, len(enabled))
+	for _, e := range enabled {
+		if e == "*" {
+			return nil
+		}
+		have[e] = true
+	}
+	var missing []string
+	for _, e := range stripeWebhookEvents {
+		if !have[*e] {
+			missing = append(missing, *e)
+		}
+	}
+	return missing
 }
 
 func (h *StripeHandler) retryWebhookSetup(ctx context.Context) {

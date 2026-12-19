@@ -3,6 +3,7 @@ package payment
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -25,13 +26,16 @@ type fakeStripe struct {
 	existing           map[string]any
 	createStatus       int
 	invoicePaymentSubs map[string]string
-	invoicePaymentsErr int               // HTTP status to fail invoice payment lists with
-	subStatuses        map[string]string // subscription ID -> status served by GET
-	subGetErr          int               // HTTP status to fail subscription reads with
+	invoicePaymentsErr int                 // HTTP status to fail invoice payment lists with
+	subStatuses        map[string]string   // subscription ID -> status served by GET
+	subGetErr          int                 // HTTP status to fail subscription reads with
+	lineItemPrices     map[string][]string // checkout session ID -> price IDs of its line items
+	lineItemsErr       int                 // HTTP status to fail line item lists with
 	onRequest          func(*http.Request)
 
 	mu           sync.Mutex
 	created      []string // raw form bodies of create requests
+	updated      []string // raw form bodies of update requests
 	deleted      []string // endpoint IDs
 	canceledSubs []string // subscription IDs cancelled via DELETE
 	getCount     int
@@ -66,6 +70,24 @@ func (f *fakeStripe) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"object": "list", "url": "/v1/invoice_payments", "has_more": false, "data": data,
+		})
+	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/checkout/sessions/") &&
+		strings.HasSuffix(r.URL.Path, "/line_items"):
+		if f.lineItemsErr != 0 {
+			w.WriteHeader(f.lineItemsErr)
+			_, _ = w.Write([]byte(`{"error":{"type":"api_error","message":"unavailable"}}`))
+			return
+		}
+		id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/v1/checkout/sessions/"), "/line_items")
+		data := []any{}
+		for i, price := range f.lineItemPrices[id] {
+			data = append(data, map[string]any{
+				"id": fmt.Sprintf("li_%s_%d", id, i), "object": "item", "quantity": 1,
+				"price": map[string]any{"id": price, "object": "price", "type": "one_time"},
+			})
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"object": "list", "url": r.URL.Path, "has_more": false, "data": data,
 		})
 	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/webhook_endpoints/"):
 		f.getCount++
@@ -106,6 +128,10 @@ func (f *fakeStripe) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		id := strings.TrimPrefix(r.URL.Path, "/v1/subscriptions/")
 		f.canceledSubs = append(f.canceledSubs, id)
 		_ = json.NewEncoder(w).Encode(map[string]any{"id": id, "object": "subscription", "status": "canceled"})
+	case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/v1/webhook_endpoints/"):
+		_ = r.ParseForm()
+		f.updated = append(f.updated, r.PostForm.Encode())
+		_ = json.NewEncoder(w).Encode(f.existing)
 	case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/v1/webhook_endpoints/"):
 		id := strings.TrimPrefix(r.URL.Path, "/v1/webhook_endpoints/")
 		f.deleted = append(f.deleted, id)
@@ -161,9 +187,14 @@ func setupWebhookTest(t *testing.T, fake *fakeStripe) (*StripeHandler, *store.St
 }
 
 func existingEndpoint(apiVersion any) map[string]any {
+	events := make([]string, 0, len(stripeWebhookEvents))
+	for _, e := range stripeWebhookEvents {
+		events = append(events, *e)
+	}
 	return map[string]any{
 		"id": "we_old", "object": "webhook_endpoint", "status": "enabled",
 		"url": testBaseURL + "/api/v1/webhook/stripe", "api_version": apiVersion,
+		"enabled_events": events,
 	}
 }
 
@@ -187,8 +218,31 @@ func TestWebhookSetupKeepsMatchingEndpoint(t *testing.T) {
 	if got := h.GetWebhookSecret(); got != "whsec_old" {
 		t.Fatalf("secret = %q, want whsec_old", got)
 	}
+	if len(fake.created) != 0 || len(fake.deleted) != 0 || len(fake.updated) != 0 {
+		t.Fatalf("unexpected mutations: created=%v updated=%v deleted=%v", fake.created, fake.updated, fake.deleted)
+	}
+	assertStoredEndpoint(t, s, "we_old", "whsec_old")
+}
+
+// An endpoint created before an event was added to the list is kept, and
+// subscribed to the events it lacks.
+func TestWebhookSetupAddsMissingEvents(t *testing.T) {
+	existing := existingEndpoint(stripe.APIVersion)
+	existing["enabled_events"] = []string{"checkout.session.completed", "invoice.paid"}
+	fake := &fakeStripe{existing: existing}
+	h, s := setupWebhookTest(t, fake)
+
+	if err := h.ensureWebhookEndpoint(context.Background()); err != nil {
+		t.Fatal(err)
+	}
 	if len(fake.created) != 0 || len(fake.deleted) != 0 {
-		t.Fatalf("unexpected mutations: created=%v deleted=%v", fake.created, fake.deleted)
+		t.Fatalf("endpoint replaced: created=%v deleted=%v", fake.created, fake.deleted)
+	}
+	if len(fake.updated) != 1 || !strings.Contains(fake.updated[0], "checkout.session.async_payment_succeeded") {
+		t.Fatalf("update requests = %v, want one adding async_payment_succeeded", fake.updated)
+	}
+	if got := h.GetWebhookSecret(); got != "whsec_old" {
+		t.Fatalf("secret = %q, want whsec_old", got)
 	}
 	assertStoredEndpoint(t, s, "we_old", "whsec_old")
 }
