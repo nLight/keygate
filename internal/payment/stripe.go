@@ -257,7 +257,9 @@ func (h *StripeHandler) Webhook(c *gin.Context) {
 	// so Stripe retries them instead of the change being lost.
 	var handlerErr error
 	switch event.Type {
-	case "checkout.session.completed":
+	case "checkout.session.completed", "checkout.session.async_payment_succeeded":
+		// A delayed payment method (ACH, SEPA debit...) completes the
+		// session unpaid; the license waits for async_payment_succeeded.
 		handlerErr = h.onCheckoutCompleted(ctx, event.Data.Raw)
 	case "invoice.paid":
 		handlerErr = h.onInvoicePaid(ctx, event.Data.Raw)
@@ -313,9 +315,15 @@ func (h *StripeHandler) onCheckoutCompleted(ctx context.Context, raw json.RawMes
 		Subscription  string            `json:"subscription"`
 		PaymentIntent string            `json:"payment_intent"`
 		Mode          string            `json:"mode"`
+		PaymentStatus string            `json:"payment_status"`
 		Metadata      map[string]string `json:"metadata"`
 	}
 	if json.Unmarshal(raw, &data) != nil {
+		return nil
+	}
+	if !checkoutSettled(data.PaymentStatus) {
+		slog.Info("stripe checkout: payment not settled yet, waiting for async_payment_succeeded",
+			"session_id", data.ID, "payment_status", data.PaymentStatus)
 		return nil
 	}
 	if data.Metadata == nil {
@@ -327,6 +335,13 @@ func (h *StripeHandler) onCheckoutCompleted(ctx context.Context, raw json.RawMes
 		email = data.CustomerDetails.Email
 	}
 	return h.fulfillCheckout(ctx, email, data.Customer, data.Subscription, data.PaymentIntent, data.Metadata, "webhook")
+}
+
+// checkoutSettled reports whether a checkout session's payment status
+// allows fulfilling it: paid, or nothing to pay (a 100% discount or a
+// free trial). "unpaid" means a delayed payment method is still pending.
+func checkoutSettled(paymentStatus string) bool {
+	return paymentStatus == "paid" || paymentStatus == "no_payment_required"
 }
 
 // checkoutSessionEmail returns the address the buyer paid with. Sessions
@@ -555,7 +570,7 @@ func (h *StripeHandler) VerifyCheckoutSession(c *gin.Context) {
 		return
 	}
 
-	if sess.PaymentStatus != "paid" && sess.PaymentStatus != "no_payment_required" {
+	if !checkoutSettled(string(sess.PaymentStatus)) {
 		response.OK(c, gin.H{"status": "pending"})
 		return
 	}
@@ -605,7 +620,7 @@ func (h *StripeHandler) SyncRecentCheckouts(ctx context.Context) {
 	iter := session.List(params)
 	for iter.Next() {
 		sess := iter.CheckoutSession()
-		if sess.PaymentStatus != "paid" && sess.PaymentStatus != "no_payment_required" {
+		if !checkoutSettled(string(sess.PaymentStatus)) {
 			continue
 		}
 

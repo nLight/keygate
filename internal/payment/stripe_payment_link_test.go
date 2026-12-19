@@ -29,9 +29,14 @@ func setupPaymentLinkTest(t *testing.T, fake *fakeStripe) (*StripeHandler, *stor
 // subscription, no customer_email, the address only in customer_details.
 func paymentLinkSession(t *testing.T, sessionID, email, paymentIntent string) []byte {
 	t.Helper()
+	return paymentLinkSessionWithStatus(t, sessionID, email, paymentIntent, "paid")
+}
+
+func paymentLinkSessionWithStatus(t *testing.T, sessionID, email, paymentIntent, paymentStatus string) []byte {
+	t.Helper()
 	raw, err := json.Marshal(map[string]any{
 		"id": sessionID, "object": "checkout.session",
-		"mode": "payment", "status": "complete", "payment_status": "paid",
+		"mode": "payment", "status": "complete", "payment_status": paymentStatus,
 		"customer": nil, "customer_email": nil,
 		"customer_details": map[string]any{"email": email},
 		"payment_intent":   paymentIntent,
@@ -142,5 +147,26 @@ func TestFulfillCheckoutKeepsExistingCustomerName(t *testing.T) {
 	lics := licensesFor(t, s, email, plan.ProductID)
 	if len(lics) != 1 || lics[0].UserID != user.ID {
 		t.Fatalf("license not linked to the existing customer: %+v", lics)
+	}
+}
+
+// A delayed payment method completes the session unpaid: no license until
+// Stripe reports the payment succeeded.
+func TestDelayedPaymentWaitsForAsyncSuccess(t *testing.T) {
+	fake := &fakeStripe{lineItemPrices: map[string][]string{}}
+	h, s, plan, price := setupPaymentLinkTest(t, fake)
+	sessionID := "cs_link_async_" + plan.Slug
+	fake.lineItemPrices[sessionID] = []string{price}
+	email := "async-" + plan.Slug + "@example.com"
+	pi := "pi_async_" + plan.Slug
+
+	deliverEvent(t, h, "checkout.session.completed", paymentLinkSessionWithStatus(t, sessionID, email, pi, "unpaid"))
+	if n := len(licensesFor(t, s, email, plan.ProductID)); n != 0 {
+		t.Fatalf("got %d licenses before the payment settled, want 0", n)
+	}
+
+	deliverEvent(t, h, "checkout.session.async_payment_succeeded", paymentLinkSession(t, sessionID, email, pi))
+	if n := len(licensesFor(t, s, email, plan.ProductID)); n != 1 {
+		t.Fatalf("got %d licenses after the payment settled, want 1", n)
 	}
 }
