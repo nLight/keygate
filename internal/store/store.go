@@ -213,6 +213,17 @@ func (s *Store) UpsertUser(ctx context.Context, u *model.User) error {
 	return err
 }
 
+// EnsureUser returns the user with this email, creating a plain customer
+// record if there is none. Unlike UpsertUser it leaves an existing user's
+// name, avatar and role untouched.
+func (s *Store) EnsureUser(ctx context.Context, email string) (*model.User, error) {
+	u := &model.User{ID: newID(), Email: email}
+	if _, err := s.DB.NewInsert().Model(u).On("CONFLICT (email) DO NOTHING").Exec(ctx); err != nil {
+		return nil, err
+	}
+	return s.FindUserByEmail(ctx, email)
+}
+
 func (s *Store) FindUserByEmail(ctx context.Context, email string) (*model.User, error) {
 	u := new(model.User)
 	return u, s.DB.NewSelect().Model(u).Where("email = ?", email).Scan(ctx)

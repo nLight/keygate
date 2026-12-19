@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"strings"
 	"sync"
 	"time"
 
@@ -257,7 +258,7 @@ func (h *StripeHandler) Webhook(c *gin.Context) {
 	var handlerErr error
 	switch event.Type {
 	case "checkout.session.completed":
-		h.onCheckoutCompleted(ctx, event.Data.Raw)
+		handlerErr = h.onCheckoutCompleted(ctx, event.Data.Raw)
 	case "invoice.paid":
 		handlerErr = h.onInvoicePaid(ctx, event.Data.Raw)
 	case "customer.subscription.updated":
@@ -301,10 +302,13 @@ func (h *StripeHandler) Webhook(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"received": true})
 }
 
-func (h *StripeHandler) onCheckoutCompleted(ctx context.Context, raw json.RawMessage) {
+func (h *StripeHandler) onCheckoutCompleted(ctx context.Context, raw json.RawMessage) error {
 	var data struct {
-		ID            string            `json:"id"`
-		CustomerEmail string            `json:"customer_email"`
+		ID              string `json:"id"`
+		CustomerEmail   string `json:"customer_email"`
+		CustomerDetails *struct {
+			Email string `json:"email"`
+		} `json:"customer_details"`
 		Customer      string            `json:"customer"`
 		Subscription  string            `json:"subscription"`
 		PaymentIntent string            `json:"payment_intent"`
@@ -312,13 +316,55 @@ func (h *StripeHandler) onCheckoutCompleted(ctx context.Context, raw json.RawMes
 		Metadata      map[string]string `json:"metadata"`
 	}
 	if json.Unmarshal(raw, &data) != nil {
-		return
+		return nil
 	}
 	if data.Metadata == nil {
 		data.Metadata = map[string]string{}
 	}
 	data.Metadata["session_id"] = data.ID
-	h.fulfillCheckout(ctx, data.CustomerEmail, data.Customer, data.Subscription, data.PaymentIntent, data.Metadata, "webhook")
+	email := data.CustomerEmail
+	if email == "" && data.CustomerDetails != nil {
+		email = data.CustomerDetails.Email
+	}
+	return h.fulfillCheckout(ctx, email, data.Customer, data.Subscription, data.PaymentIntent, data.Metadata, "webhook")
+}
+
+// checkoutSessionEmail returns the address the buyer paid with. Sessions
+// Keygate creates may carry customer_email; Payment Links and other
+// sessions created in Stripe only have it in customer_details.
+func checkoutSessionEmail(sess *stripe.CheckoutSession) string {
+	if sess.CustomerEmail != "" {
+		return sess.CustomerEmail
+	}
+	if sess.CustomerDetails != nil {
+		return sess.CustomerDetails.Email
+	}
+	return ""
+}
+
+// planForSessionPrice finds the plan whose Stripe price the session sold.
+// Sessions Keygate did not create (Payment Links, sessions made in the
+// Stripe Dashboard) carry no plan_id, and one-time purchases have no
+// subscription to read the price from. Returns nil, nil when no line item
+// matches a plan.
+func (h *StripeHandler) planForSessionPrice(ctx context.Context, sessionID string) (*model.Plan, error) {
+	params := &stripe.CheckoutSessionListLineItemsParams{Session: stripe.String(sessionID)}
+	params.Context = ctx
+	iter := session.ListLineItems(params)
+	for iter.Next() {
+		item := iter.LineItem()
+		if item.Price == nil || item.Price.ID == "" {
+			continue
+		}
+		plan, err := h.Store.FindPlanByStripePrice(ctx, item.Price.ID)
+		if err == nil {
+			return plan, nil
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return nil, err
+		}
+	}
+	return nil, iter.Err()
 }
 
 // fulfillCheckout creates a license for a completed checkout session.
@@ -330,14 +376,18 @@ func (h *StripeHandler) onCheckoutCompleted(ctx context.Context, raw json.RawMes
 // is recorded before any work so concurrent callers can't both fulfill, and
 // released on any failure before the license exists so a later caller can
 // retry instead of the purchase being silently dropped.
-func (h *StripeHandler) fulfillCheckout(ctx context.Context, email, customerID, subscriptionID, paymentIntentID string, metadata map[string]string, source string) {
+//
+// The returned error marks a failure a retry could fix (Stripe or the
+// database unavailable); the webhook answers it non-2xx so Stripe
+// redelivers the event.
+func (h *StripeHandler) fulfillCheckout(ctx context.Context, email, customerID, subscriptionID, paymentIntentID string, metadata map[string]string, source string) error {
 	sessionID := metadata["session_id"]
 	if sessionID == "" {
 		slog.Error("stripe checkout: missing session id, skipping", "subscription_id", subscriptionID, "source", source)
-		return
+		return nil
 	}
 	if !h.Store.TryRecordProcessedEvent(ctx, "stripe_fulfill", sessionID) {
-		return
+		return nil
 	}
 	keepClaim := false
 	defer func() {
@@ -357,14 +407,14 @@ func (h *StripeHandler) fulfillCheckout(ctx context.Context, email, customerID, 
 			slog.Info("stripe checkout: subscription already has a license",
 				"subscription_id", subscriptionID, "existing_license", existing.ID, "source", source)
 			keepClaim = true // nothing left to do
-			return
+			return nil
 		}
 	} else if paymentIntentID != "" {
 		if existing, err := h.Store.FindLicenseByStripePaymentIntent(ctx, paymentIntentID); err == nil {
 			slog.Info("stripe checkout: payment already has a license",
 				"payment_intent", paymentIntentID, "existing_license", existing.ID, "source", source)
 			keepClaim = true // nothing left to do
-			return
+			return nil
 		}
 	}
 
@@ -379,8 +429,20 @@ func (h *StripeHandler) fulfillCheckout(ctx context.Context, email, customerID, 
 		}
 	}
 	if plan == nil {
-		slog.Warn("stripe checkout: could not resolve plan", "subscription_id", subscriptionID, "metadata", metadata, "source", source)
-		return
+		p, err := h.planForSessionPrice(ctx, sessionID)
+		if err != nil {
+			slog.Error("stripe checkout: could not read session line items",
+				"session_id", sessionID, "error", err, "source", source)
+			return fmt.Errorf("read line items of %s: %w", sessionID, err)
+		}
+		plan = p
+	}
+	if plan == nil {
+		// A paid purchase with no license: make it loud. The usual cause is
+		// a Payment Link whose price no plan carries as its Stripe price.
+		slog.Error("stripe checkout: paid session matches no plan, no license issued",
+			"session_id", sessionID, "subscription_id", subscriptionID, "metadata", metadata, "source", source)
+		return nil
 	}
 
 	// Resolve email from Stripe Customer (authoritative source)
@@ -390,9 +452,13 @@ func (h *StripeHandler) fulfillCheckout(ctx context.Context, email, customerID, 
 		}
 	}
 
+	// Sign-in and portal lookups use the trimmed, lower-cased address; a
+	// license stored any other way would never show up for its owner.
+	email = strings.ToLower(strings.TrimSpace(email))
 	if email == "" {
-		slog.Warn("stripe checkout: no customer email, skipping", "customer_id", customerID, "source", source)
-		return
+		slog.Error("stripe checkout: paid session has no customer email, no license issued",
+			"session_id", sessionID, "customer_id", customerID, "source", source)
+		return nil
 	}
 
 	status := model.StatusActive
@@ -421,20 +487,18 @@ func (h *StripeHandler) fulfillCheckout(ctx context.Context, email, customerID, 
 		lic.StripePaymentIntentID = paymentIntentID
 	}
 
-	// Ensure user record exists so they appear in Customers
-	_ = h.Store.UpsertUser(ctx, &model.User{Email: email})
+	// Ensure a user record exists so the buyer appears in Customers.
+	if u, err := h.Store.EnsureUser(ctx, email); err == nil {
+		lic.UserID = u.ID
+	} else {
+		slog.Warn("stripe checkout: could not record customer", "email", email, "error", err)
+	}
 
 	if err := h.Store.CreateLicenseWithSubscription(ctx, lic, plan); err != nil {
 		slog.Error("stripe checkout: failed to create license", "email", email, "error", err)
-		return
+		return fmt.Errorf("create license for %s: %w", sessionID, err)
 	}
 	keepClaim = true
-
-	// Link license to user
-	if u, err := h.Store.FindUserByEmail(ctx, email); err == nil {
-		lic.UserID = u.ID
-		_ = h.Store.UpdateLicenseUser(ctx, lic.ID, u.ID)
-	}
 
 	productName := h.productName(ctx, plan.ProductID)
 	if email != "" {
@@ -464,6 +528,7 @@ func (h *StripeHandler) fulfillCheckout(ctx context.Context, email, customerID, 
 	}
 
 	slog.Info("license created", "email", email, "plan", plan.Name, "source", source)
+	return nil
 }
 
 // checkoutPaymentIntentID returns the session's payment intent ID, set for
@@ -510,9 +575,12 @@ func (h *StripeHandler) VerifyCheckoutSession(c *gin.Context) {
 	}
 	meta["session_id"] = sess.ID
 
-	h.fulfillCheckout(
+	// A retryable failure is left to the webhook and the periodic sync;
+	// the success page has no retry of its own.
+	email := checkoutSessionEmail(sess)
+	_ = h.fulfillCheckout(
 		c.Request.Context(),
-		sess.CustomerEmail,
+		email,
 		custID,
 		subID,
 		checkoutPaymentIntentID(sess),
@@ -520,7 +588,7 @@ func (h *StripeHandler) VerifyCheckoutSession(c *gin.Context) {
 		"verify",
 	)
 
-	response.OK(c, gin.H{"status": "ok", "email": sess.CustomerEmail})
+	response.OK(c, gin.H{"status": "ok", "email": email})
 }
 
 // SyncRecentCheckouts scans Stripe for completed checkout sessions in the last
@@ -555,7 +623,7 @@ func (h *StripeHandler) SyncRecentCheckouts(ctx context.Context) {
 			meta = map[string]string{}
 		}
 		meta["session_id"] = sess.ID
-		h.fulfillCheckout(ctx, sess.CustomerEmail, custID, subID, checkoutPaymentIntentID(sess), meta, "sync")
+		_ = h.fulfillCheckout(ctx, checkoutSessionEmail(sess), custID, subID, checkoutPaymentIntentID(sess), meta, "sync")
 	}
 	if err := iter.Err(); err != nil {
 		slog.Error("stripe sync: failed to list sessions", "error", err)

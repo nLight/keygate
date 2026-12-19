@@ -994,6 +994,15 @@ func (h *AdminHandler) CreateLicense(c *gin.Context) {
 		l.ValidUntil = &until
 	}
 
+	// A customer record makes the licensee show up in Customers before
+	// their first sign-in, the same as a Stripe purchase does.
+	u, err := h.Store.EnsureUser(c, req.Email)
+	if err != nil {
+		response.Internal(c)
+		return
+	}
+	l.UserID = u.ID
+
 	// Create license and subscription in a single transaction to prevent orphan records
 	if err := h.Store.CreateLicenseWithSubscription(c, l, plan); err != nil {
 		response.Internal(c)

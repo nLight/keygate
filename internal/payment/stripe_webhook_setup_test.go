@@ -3,6 +3,7 @@ package payment
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -25,9 +26,11 @@ type fakeStripe struct {
 	existing           map[string]any
 	createStatus       int
 	invoicePaymentSubs map[string]string
-	invoicePaymentsErr int               // HTTP status to fail invoice payment lists with
-	subStatuses        map[string]string // subscription ID -> status served by GET
-	subGetErr          int               // HTTP status to fail subscription reads with
+	invoicePaymentsErr int                 // HTTP status to fail invoice payment lists with
+	subStatuses        map[string]string   // subscription ID -> status served by GET
+	subGetErr          int                 // HTTP status to fail subscription reads with
+	lineItemPrices     map[string][]string // checkout session ID -> price IDs of its line items
+	lineItemsErr       int                 // HTTP status to fail line item lists with
 	onRequest          func(*http.Request)
 
 	mu           sync.Mutex
@@ -66,6 +69,24 @@ func (f *fakeStripe) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"object": "list", "url": "/v1/invoice_payments", "has_more": false, "data": data,
+		})
+	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/checkout/sessions/") &&
+		strings.HasSuffix(r.URL.Path, "/line_items"):
+		if f.lineItemsErr != 0 {
+			w.WriteHeader(f.lineItemsErr)
+			_, _ = w.Write([]byte(`{"error":{"type":"api_error","message":"unavailable"}}`))
+			return
+		}
+		id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/v1/checkout/sessions/"), "/line_items")
+		data := []any{}
+		for i, price := range f.lineItemPrices[id] {
+			data = append(data, map[string]any{
+				"id": fmt.Sprintf("li_%s_%d", id, i), "object": "item", "quantity": 1,
+				"price": map[string]any{"id": price, "object": "price", "type": "one_time"},
+			})
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"object": "list", "url": r.URL.Path, "has_more": false, "data": data,
 		})
 	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/webhook_endpoints/"):
 		f.getCount++
