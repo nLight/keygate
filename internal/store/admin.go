@@ -73,6 +73,17 @@ func (s *Store) CreatePlan(ctx context.Context, p *model.Plan) error {
 		p.CheckoutID = shortID()
 	}
 	_, err := s.DB.NewInsert().Model(p).Exec(ctx)
+	return planWriteErr(err)
+}
+
+// ErrAnonymousTrialTaken: the product already has a plan that serves as
+// its anonymous trial.
+var ErrAnonymousTrialTaken = errors.New("another plan is already this product's anonymous trial")
+
+func planWriteErr(err error) error {
+	if violatesUnique(err, "idx_plans_anonymous_trial") {
+		return ErrAnonymousTrialTaken
+	}
 	return err
 }
 
@@ -89,7 +100,7 @@ func ShortID() string { return shortID() }
 
 func (s *Store) UpdatePlan(ctx context.Context, p *model.Plan) error {
 	_, err := s.DB.NewUpdate().Model(p).WherePK().Exec(ctx)
-	return err
+	return planWriteErr(err)
 }
 
 func (s *Store) DeletePlan(ctx context.Context, id string) error {

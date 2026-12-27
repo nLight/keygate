@@ -204,6 +204,63 @@ paths:
         "429":
           description: Brute-force lockout (`LOCKED_OUT`)
 
+  /license/trial:
+    post:
+      tags: [License]
+      summary: Start or look up a device's anonymous trial
+      description: |
+        Gives a device one trial of a product, with no email and no
+        license key. Call it on first launch, then run offline on the
+        token until it expires.
+
+        - The product needs an active `trial` plan with **Anonymous
+          trial** turned on. At most one plan per product can have it.
+        - The first call starts the trial. Every later call for the same
+          device returns the original dates, whatever has changed on the
+          plan since.
+        - The token has the format of an activation token, with status
+          `trialing` and the trial ID as its license ID. It expires when
+          the trial does: `OFFLINE_TOKEN_TTL`, `OFFLINE_GRACE_PERIOD` and
+          the plan's grace days do not apply.
+        - Once the trial is over the answer is still `200`, with status
+          `expired` and no token.
+        - Send an identifier that survives a reinstall (on macOS,
+          `IOPlatformUUID`), preferably hashed by the app. Keygate stores
+          only a hash. It trusts what the client sends, so a modified
+          client can still ask for a trial as another device.
+        - Limited to 60 calls per hour and IP address.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [product_id, identifier]
+              properties:
+                product_id:
+                  type: string
+                  format: uuid
+                identifier:
+                  type: string
+                  maxLength: 256
+                  description: Stable device ID
+                  example: "device-a1b2c3d4"
+      responses:
+        "200":
+          description: The device's trial, running or over
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TrialResponse"
+        "400":
+          description: Validation failure (missing fields, identifier too long)
+        "404":
+          description: |
+            `TRIAL_NOT_AVAILABLE` — unknown product, or one that offers
+            no anonymous trial
+        "429":
+          description: Rate limit (`RATE_LIMITED`) or brute-force lockout (`LOCKED_OUT`)
+
   /license/verify:
     post:
       tags: [License]
@@ -998,6 +1055,34 @@ components:
                 Ed25519-signed offline verification token. Format:
                 `<base64url-payload>.<base64url-signature>`. Verify
                 using the server's public key from /license/pubkey.
+
+    TrialResponse:
+      type: object
+      properties:
+        success:
+          type: boolean
+          example: true
+        data:
+          type: object
+          properties:
+            status:
+              type: string
+              enum: [trialing, expired]
+            trial_id:
+              type: string
+              format: uuid
+            plan_id:
+              type: string
+            started_at:
+              type: string
+              format: date-time
+            valid_until:
+              type: string
+              format: date-time
+              description: When the trial ends, or ended
+            token:
+              type: string
+              description: Signed offline token. Absent once the trial is over.
 
     VerifyResponse:
       type: object

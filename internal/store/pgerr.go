@@ -23,3 +23,10 @@ func isUniqueViolation(err error) bool {
 	}
 	return false
 }
+
+// violatesUnique reports whether err is a violation of the named unique
+// constraint or index.
+func violatesUnique(err error, name string) bool {
+	var pgErr pgdriver.Error
+	return isUniqueViolation(err) && errors.As(err, &pgErr) && pgErr.Field('n') == name
+}

@@ -100,6 +100,8 @@ const zh = {
   "plans.notApplicableForType": "该产品类型不适用",
   "plans.trialDays": "试用天数",
   "plans.graceDays": "宽限天数",
+  "plans.anonymousTrial": "匿名试用",
+  "plans.anonymousTrialHint": "任何设备均可启动一次此试用，无需邮箱或许可证密钥。每个产品仅限一个计划。",
   "plans.billingInterval": "计费周期",
   "plans.empty": "暂无方案",
   "plans.copyCheckoutLink": "复制购买链接",

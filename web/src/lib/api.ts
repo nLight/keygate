@@ -510,6 +510,7 @@ export interface Plan {
   floating_timeout?: number
   max_seats: number
   trial_days: number
+  anonymous_trial: boolean
   grace_days: number
   stripe_price_id?: string
   active: boolean
