@@ -54,6 +54,40 @@ func (h *LicenseHandler) Activate(c *gin.Context) {
 	response.OK(c, result)
 }
 
+// StartTrial gives the calling device its one anonymous trial.
+// POST /api/v1/license/trial
+func (h *LicenseHandler) StartTrial(c *gin.Context) {
+	var req struct {
+		ProductID  string `json:"product_id" binding:"required"`
+		Identifier string `json:"identifier" binding:"required"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "product_id and identifier are required")
+		return
+	}
+	// Unlike a license, a trial has only the identifier to tell devices
+	// apart, so a blank one must not become a device everyone shares.
+	req.Identifier = strings.TrimSpace(req.Identifier)
+	if req.Identifier == "" {
+		response.BadRequest(c, "product_id and identifier are required")
+		return
+	}
+	if len(req.Identifier) > maxIdentifierLen {
+		response.BadRequest(c, "identifier too long")
+		return
+	}
+
+	result, err := h.svc.StartDeviceTrial(c.Request.Context(), service.DeviceTrialInput{
+		ProductID:  req.ProductID,
+		Identifier: req.Identifier,
+	})
+	if err != nil {
+		writeAppErr(c, err)
+		return
+	}
+	response.OK(c, result)
+}
+
 func (h *LicenseHandler) Verify(c *gin.Context) {
 	var req struct {
 		LicenseKey string `json:"license_key" binding:"required"`

@@ -229,16 +229,19 @@ type Plan struct {
 	// stored as the column default (e.g. 3). The DB column keeps its
 	// CREATE-TABLE default for legacy data, but the handler is now the
 	// sole source of truth for these values.
-	MaxActivations  int       `bun:",notnull" json:"max_activations"`
-	TrialDays       int       `bun:",notnull" json:"trial_days"`
-	GraceDays       int       `bun:",notnull" json:"grace_days"`
-	StripePriceID   string    `json:"stripe_price_id,omitempty"`
-	LicenseModel    string    `bun:",notnull" json:"license_model"` // standard | floating
-	FloatingTimeout int       `bun:",notnull" json:"floating_timeout"`
-	MaxSeats        int       `bun:",notnull" json:"max_seats"`
-	Active          bool      `bun:",notnull,default:true" json:"active"`
-	SortOrder       int       `bun:",default:0" json:"sort_order"`
-	CreatedAt       time.Time `bun:",nullzero,default:now()" json:"created_at"`
+	MaxActivations  int    `bun:",notnull" json:"max_activations"`
+	TrialDays       int    `bun:",notnull" json:"trial_days"`
+	GraceDays       int    `bun:",notnull" json:"grace_days"`
+	StripePriceID   string `json:"stripe_price_id,omitempty"`
+	LicenseModel    string `bun:",notnull" json:"license_model"` // standard | floating
+	FloatingTimeout int    `bun:",notnull" json:"floating_timeout"`
+	MaxSeats        int    `bun:",notnull" json:"max_seats"`
+	// AnonymousTrial makes this trial plan the one POST /license/trial
+	// gives to any device that asks. At most one plan per product.
+	AnonymousTrial bool      `bun:",notnull" json:"anonymous_trial"`
+	Active         bool      `bun:",notnull,default:true" json:"active"`
+	SortOrder      int       `bun:",default:0" json:"sort_order"`
+	CreatedAt      time.Time `bun:",nullzero,default:now()" json:"created_at"`
 
 	Product      *Product       `bun:"rel:belongs-to,join:product_id=id" json:"product,omitempty"`
 	Entitlements []*Entitlement `bun:"rel:has-many,join:id=plan_id" json:"entitlements,omitempty"`
@@ -261,6 +264,20 @@ type Entitlement struct {
 	// merchant's Stripe dashboard. Empty disables metered sync for
 	// the feature (Keygate-internal quota only).
 	StripeMeterEventName string `bun:",notnull,default:''" json:"stripe_meter_event_name,omitempty"`
+}
+
+// ─── Device trial ───
+
+// DeviceTrial records that a device had its anonymous trial of a product.
+// It is kept after the trial ends, so that there is no second one.
+type DeviceTrial struct {
+	bun.BaseModel `bun:"table:device_trials"`
+
+	ID         string    `bun:",pk"`
+	ProductID  string    `bun:",notnull"`
+	DeviceHash string    `bun:",notnull"`
+	StartedAt  time.Time `bun:",notnull"`
+	EndsAt     time.Time `bun:",notnull"`
 }
 
 // ─── License ───

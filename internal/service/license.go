@@ -551,9 +551,7 @@ func (s *LicenseService) signToken(lic *model.License, identifier string) (strin
 	}
 	now := s.token.Now()
 	expiresAt := now.Add(s.token.TTL)
-	validUntil := int64(0)
 	if lic.ValidUntil != nil {
-		validUntil = lic.ValidUntil.Unix()
 		grace := s.token.GracePeriod
 		// Cancellation is effective at the end of the paid period; it must
 		// never gain a fresh offline grace extension.
@@ -568,6 +566,16 @@ func (s *LicenseService) signToken(lic *model.License, identifier string) (strin
 	if !expiresAt.After(now) {
 		return "", ErrOfflineTokenUnavailable
 	}
+	return s.signClaims(lic, identifier, now, expiresAt, s.graceDays(lic))
+}
+
+// signClaims signs the offline token for lic as given. The caller has
+// decided that it may have one and until when.
+func (s *LicenseService) signClaims(lic *model.License, identifier string, now, expiresAt time.Time, graceDays int) (string, error) {
+	validUntil := int64(0)
+	if lic.ValidUntil != nil {
+		validUntil = lic.ValidUntil.Unix()
+	}
 	t := &license.VerifyToken{
 		KeyID:         s.token.KeyID,
 		Issuer:        s.token.Issuer,
@@ -581,7 +589,7 @@ func (s *LicenseService) signToken(lic *model.License, identifier string) (strin
 		IssuedAt:      now.Unix(),
 		ExpiresAt:     expiresAt.Unix(),
 		ValidUntil:    validUntil,
-		GraceDays:     s.graceDays(lic),
+		GraceDays:     graceDays,
 		Fingerprint:   license.Fingerprint(identifier, lic.ProductID),
 	}
 	return license.Sign(t, s.signingKey)

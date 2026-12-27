@@ -558,6 +558,14 @@ func main() {
 		lic.POST("/usage", idem, usageH.RecordUsage)
 		lic.POST("/floating/checkout", idem, floatingH.CheckOut)
 
+		// Anonymous trial: the one endpoint here with no license_key, so
+		// any caller can add a row. A device needs it once, hence the
+		// small hourly budget; it leaves room for an office behind one
+		// address. Repeats return the same trial, so no idem.
+		lic.POST("/trial",
+			middleware.RateLimitByIPScoped("trial", 60, time.Hour),
+			licenseH.StartTrial)
+
 		// Read / pure-status endpoints — no idempotency layer needed.
 		lic.POST("/verify", licenseH.Verify)
 		lic.POST("/deactivate", licenseH.Deactivate)

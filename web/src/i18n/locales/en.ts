@@ -101,6 +101,9 @@ const en = {
   "plans.notApplicableForType": "Not applicable for this product type",
   "plans.trialDays": "Trial Days",
   "plans.graceDays": "Grace Days",
+  "plans.anonymousTrial": "Anonymous trial",
+  "plans.anonymousTrialHint":
+    "Any device can start this trial once, without an email or a license key. One plan per product.",
   "plans.billingInterval": "Billing Interval",
   "plans.empty": "No plans yet",
   "plans.copyCheckoutLink": "Copy checkout link",

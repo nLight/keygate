@@ -84,7 +84,8 @@ Set `LICENSE_SIGNING_KEY_ID` explicitly for managed rotations. Before switching
 the current key, publish the old public key with
 `LICENSE_PREVIOUS_PUBLIC_KEY`, `LICENSE_PREVIOUS_KEY_ID`, and
 `LICENSE_PREVIOUS_KEY_VALID_UNTIL`. Keep the overlap longer than the maximum
-outstanding offline-token lifetime, verify `/api/v1/license/keys`, rotate the
+outstanding offline-token lifetime (an anonymous trial's token lasts for the
+whole trial, not `OFFLINE_TOKEN_TTL`), verify `/api/v1/license/keys`, rotate the
 current seed, and remove the previous key only after the overlap expires.
 
 ## Operations

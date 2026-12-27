@@ -240,6 +240,7 @@ func (h *AdminHandler) CreatePlan(c *gin.Context) {
 		LicenseModel    string `json:"license_model"`
 		FloatingTimeout int    `json:"floating_timeout"`
 		SortOrder       int    `json:"sort_order"`
+		AnonymousTrial  bool   `json:"anonymous_trial"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		response.BadRequest(c, "product_id, name, slug, and license_type are required")
@@ -337,8 +338,17 @@ func (h *AdminHandler) CreatePlan(c *gin.Context) {
 		FloatingTimeout: floatingTimeout,
 		Active:          true,
 		SortOrder:       req.SortOrder,
+		AnonymousTrial:  req.AnonymousTrial,
+	}
+	if err := validateAnonymousTrial(p, prod); err != nil {
+		response.BadRequest(c, err.Error())
+		return
 	}
 	if err := h.Store.CreatePlan(c, p); err != nil {
+		if errors.Is(err, store.ErrAnonymousTrialTaken) {
+			response.Err(c, http.StatusConflict, "ANONYMOUS_TRIAL_TAKEN", err.Error())
+			return
+		}
 		response.Err(c, http.StatusConflict, "DUPLICATE", "plan slug already exists for this product")
 		return
 	}
@@ -373,6 +383,7 @@ func (h *AdminHandler) UpdatePlan(c *gin.Context) {
 		FloatingTimeout *int    `json:"floating_timeout"`
 		Active          *bool   `json:"active"`
 		SortOrder       *int    `json:"sort_order"`
+		AnonymousTrial  *bool   `json:"anonymous_trial"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		response.BadRequest(c, "invalid request body")
@@ -488,8 +499,19 @@ func (h *AdminHandler) UpdatePlan(c *gin.Context) {
 	if req.SortOrder != nil {
 		p.SortOrder = *req.SortOrder
 	}
+	if req.AnonymousTrial != nil {
+		p.AnonymousTrial = *req.AnonymousTrial
+	}
+	if err := validateAnonymousTrial(p, prod); err != nil {
+		response.BadRequest(c, err.Error())
+		return
+	}
 
 	if err := h.Store.UpdatePlan(c, p); err != nil {
+		if errors.Is(err, store.ErrAnonymousTrialTaken) {
+			response.Err(c, http.StatusConflict, "ANONYMOUS_TRIAL_TAKEN", err.Error())
+			return
+		}
 		response.Internal(c)
 		return
 	}
@@ -728,6 +750,22 @@ func validatePlanNumericBounds(b planBounds) error {
 		return fmt.Errorf("floating_timeout cannot be negative")
 	case b.FloatingTimeout > 1440:
 		return fmt.Errorf("floating_timeout cannot exceed 1440 minutes (1 day)")
+	}
+	return nil
+}
+
+// validateAnonymousTrial refuses the anonymous-trial flag on a plan that
+// could never serve one, instead of leaving it on with no effect.
+func validateAnonymousTrial(p *model.Plan, prod *model.Product) error {
+	switch {
+	case !p.AnonymousTrial:
+		return nil
+	case p.LicenseType != "trial":
+		return fmt.Errorf("anonymous_trial requires license_type trial")
+	case p.TrialDays <= 0:
+		return fmt.Errorf("anonymous_trial requires trial_days of at least 1")
+	case !model.ProductSupports(prod.Type, model.CapActivations):
+		return fmt.Errorf("anonymous_trial is not supported for %s products", prod.Type)
 	}
 	return nil
 }

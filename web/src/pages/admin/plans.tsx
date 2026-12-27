@@ -313,6 +313,7 @@ function PlanDialog({
     max_seats: plan?.max_seats ?? 1,
     trial_days: plan?.trial_days ?? 0,
     grace_days: plan?.grace_days ?? 7,
+    anonymous_trial: plan?.anonymous_trial ?? false,
     license_model: plan?.license_model || "standard",
     floating_timeout: plan?.floating_timeout ?? 30,
     active: plan?.active ?? true,
@@ -331,6 +332,8 @@ function PlanDialog({
     seats: productType === "saas" || productType === "hybrid",
   }
 
+  const offersAnonymousTrial = supports.activations && form.license_type === "trial"
+
   // When the product type doesn't expose a capability, force the
   // corresponding numeric field to 0 on submit (avoids sending
   // max_activations=3 for a saas product just because the form
@@ -345,6 +348,8 @@ function PlanDialog({
     if (!supports.seats) {
       payload.max_seats = 0
     }
+    // Hidden for other plans, and the server refuses it on them.
+    payload.anonymous_trial = offersAnonymousTrial && form.anonymous_trial
     onSubmit(payload)
   }
 
@@ -481,7 +486,7 @@ function PlanDialog({
               <Label>{t("plans.trialDays")}</Label>
               <Input
                 type="number"
-                min={0}
+                min={offersAnonymousTrial && form.anonymous_trial ? 1 : 0}
                 value={form.trial_days}
                 onChange={(e) => set("trial_days", Number(e.target.value))}
               />
@@ -495,6 +500,24 @@ function PlanDialog({
                 onChange={(e) => set("grace_days", Number(e.target.value))}
               />
             </div>
+            {offersAnonymousTrial && (
+              <div className="col-span-2 flex items-start gap-3">
+                <input
+                  type="checkbox"
+                  checked={form.anonymous_trial}
+                  onChange={(e) => set("anonymous_trial", e.target.checked)}
+                  className="mt-0.5 h-4 w-4 shrink-0 rounded border-input accent-primary"
+                  id="plan-anonymous-trial"
+                  aria-describedby="plan-anonymous-trial-hint"
+                />
+                <div className="space-y-1">
+                  <Label htmlFor="plan-anonymous-trial">{t("plans.anonymousTrial")}</Label>
+                  <p id="plan-anonymous-trial-hint" className="text-xs text-muted-foreground">
+                    {t("plans.anonymousTrialHint")}
+                  </p>
+                </div>
+              </div>
+            )}
             <div className="space-y-2 flex items-center gap-3 pt-5">
               <input
                 type="checkbox"
